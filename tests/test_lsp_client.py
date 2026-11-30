@@ -201,7 +201,7 @@ def test_rename_stages_server_edits_across_files(lsp: LspFixture) -> None:
             uri_b: [types.TextEdit(range=rng(0, 0, 0, 6), new_text="GAMMA")],
         }
     )
-    staged = handle.rename_symbol("a.txt", 1, 0, "alpha", "ALPHA")
+    staged = handle.rename_symbol("a.txt", "alpha", "ALPHA", 1, 0)
     assert set(staged) == {session.root / "a.txt", session.root / "b.txt"}
     assert session.read("a.txt") == "ALPHA beta\n"
     assert session.read("b.txt") == "GAMMA gamma\n"
@@ -213,23 +213,23 @@ def test_rename_pushes_updates_after_first_operation(lsp: LspFixture) -> None:
     uri_a = (session.root / "a.txt").as_uri()
     session.write("a.txt", "alpha beta\n")
     stub.answers[("references", uri_a, 0, 0)] = []
-    handle.references("a.txt", 1, 0, "alpha")
+    handle.references("a.txt", "alpha", 1, 0)
     assert stub.documents[uri_a] == "alpha beta\n"
     session.write("a.txt", "alpha rewrote\n")
-    handle.references("a.txt", 1, 0, "alpha")
+    handle.references("a.txt", "alpha", 1, 0)
     assert stub.documents[uri_a] == "alpha rewrote\n"
 
 
 def test_rename_without_server_answer_fails_loudly(lsp: LspFixture) -> None:
     handle, _session, _stub = lsp
     with pytest.raises(ValueError, match="cannot rename"):
-        handle.rename_symbol("a.txt", 1, 0, "alpha", "ALPHA")
+        handle.rename_symbol("a.txt", "alpha", "ALPHA", 1, 0)
 
 
 def test_wrong_old_name_fails(lsp: LspFixture) -> None:
     handle, _session, _stub = lsp
     with pytest.raises(ValueError, match="is 'beta', not 'wrong'"):
-        handle.rename_symbol("a.txt", 1, 6, "wrong", "BETA")
+        handle.rename_symbol("a.txt", "wrong", "BETA", 1, 6)
 
 
 def test_references_map_back_to_pyedit_positions(lsp: LspFixture) -> None:
@@ -241,7 +241,7 @@ def test_references_map_back_to_pyedit_positions(lsp: LspFixture) -> None:
         types.Location(uri=uri_a, range=rng(0, 0, 0, 5)),
         types.Location(uri=uri_b, range=rng(0, 6, 0, 11)),
     ]
-    refs = handle.references("a.txt", 1, 0, "alpha")
+    refs = handle.references("a.txt", "alpha", 1, 0)
     assert [(r.path.name, r.line, r.column) for r in refs] == [
         ("a.txt", 1, 0),
         ("b.txt", 1, 6),
@@ -258,7 +258,7 @@ def test_resource_operations_are_rejected(lsp: LspFixture) -> None:
         ]
     )
     with pytest.raises(ValueError, match="resource operation"):
-        handle.rename_symbol("a.txt", 1, 0, "alpha", "ALPHA")
+        handle.rename_symbol("a.txt", "alpha", "ALPHA", 1, 0)
 
 
 def test_document_changes_shape_is_staged(lsp: LspFixture) -> None:
@@ -276,7 +276,7 @@ def test_document_changes_shape_is_staged(lsp: LspFixture) -> None:
             )
         ]
     )
-    assert handle.rename_symbol("a.txt", 1, 0, "alpha", "ALPHA") == [
+    assert handle.rename_symbol("a.txt", "alpha", "ALPHA", 1, 0) == [
         session.root / "a.txt"
     ]
     assert session.read("a.txt") == "ALPHA beta\n"
@@ -289,10 +289,10 @@ def test_close_notification_on_delete(lsp: LspFixture) -> None:
     session.write("a.txt", "alpha beta\n")
     session.write("b.txt", "gamma delta\n")
     stub.answers[("references", uri_a, 0, 0)] = []
-    handle.references("a.txt", 1, 0, "alpha")
+    handle.references("a.txt", "alpha", 1, 0)
     assert stub.documents[uri_b] == "gamma delta\n"
     session.delete("b.txt")
-    handle.references("a.txt", 1, 0, "alpha")
+    handle.references("a.txt", "alpha", 1, 0)
     assert uri_b in stub.closed
     assert uri_b not in stub.documents
 
@@ -321,7 +321,7 @@ def test_overlapping_server_edits_are_rejected(lsp: LspFixture) -> None:
         }
     )
     with pytest.raises(ValueError, match="overlapping"):
-        handle.rename_symbol("a.txt", 1, 0, "alpha", "ALPHA")
+        handle.rename_symbol("a.txt", "alpha", "ALPHA", 1, 0)
 
 
 def test_lsp_binds_the_live_session(
@@ -361,7 +361,18 @@ def test_pyright_rename_stages_across_files(tmp_path: Path) -> None:
     session = _pyright_project(tmp_path)
     assert _pyright is not None
     with LspSession(session, [_pyright, "--stdio"]) as handle:
-        staged = handle.rename_symbol("alpha.py", 1, 5, "alpha", "omega")
+        staged = handle.rename_symbol("alpha.py", "alpha", "omega", 1, 5)
+    assert set(staged) == {tmp_path / "alpha.py", tmp_path / "beta.py"}
+    assert session.read("alpha.py") == "def omega():\n    return 1\n"
+    assert session.read("beta.py") == "import alpha\n\nvalue = alpha.omega()\n"
+
+
+@requires_pyright
+def test_pyright_rename_by_name_alone(tmp_path: Path) -> None:
+    session = _pyright_project(tmp_path)
+    assert _pyright is not None
+    with LspSession(session, [_pyright, "--stdio"]) as handle:
+        staged = handle.rename_symbol("alpha.py", old_name="alpha", new_name="omega")
     assert set(staged) == {tmp_path / "alpha.py", tmp_path / "beta.py"}
     assert session.read("alpha.py") == "def omega():\n    return 1\n"
     assert session.read("beta.py") == "import alpha\n\nvalue = alpha.omega()\n"
@@ -372,7 +383,7 @@ def test_pyright_references_find_all_occurrences(tmp_path: Path) -> None:
     session = _pyright_project(tmp_path)
     assert _pyright is not None
     with LspSession(session, [_pyright, "--stdio"]) as handle:
-        refs = handle.references("alpha.py", 1, 5, "alpha")
+        refs = handle.references("alpha.py", name="alpha")
     found = {(r.path.name, r.line, r.column) for r in refs}
     assert found == {
         ("alpha.py", 1, 4),
@@ -534,7 +545,7 @@ def test_publish_diagnostics_are_tracked_without_warnings(
     ):
         uri = (stub_project.root / "a.py").as_uri()
         stub.answers[("references", uri, 0, 0)] = []
-        handle.references("a.py", 1, 0, "x")
+        handle.references("a.py", "x", 1, 0)
         for _ in range(200):
             if handle.diagnostics_for("a.py"):
                 break
@@ -583,7 +594,7 @@ def test_server_pushes_are_logged_not_warned(
     ):
         uri = (stub_project.root / "a.py").as_uri()
         stub.answers[("references", uri, 0, 0)] = []
-        handle.references("a.py", 1, 0, "x")
+        handle.references("a.py", "x", 1, 0)
     assert "Ignoring notification" not in caplog.text
     # telemetry and progress are dropped without a sound: the only
     # server messages the bridge logs are the three routed ones
@@ -686,7 +697,7 @@ def test_server_requests_get_headless_answers(stub_project: EditSession) -> None
     stub_project.write("a.py", "x = 1\n")
     with LspSession(stub_project, [], in_memory=stub.run) as handle:
         stub.answers[("references", target, 0, 0)] = []
-        handle.references("a.py", 1, 0, "x")
+        handle.references("a.py", "x", 1, 0)
         for _ in range(500):
             if len(answers) == 8:
                 break
@@ -972,5 +983,5 @@ def test_pyright_sees_staged_content_not_disk(tmp_path: Path) -> None:
     session.write("alpha.py", "def gamma():\n    return 2\n")
     assert _pyright is not None
     with LspSession(session, [_pyright, "--stdio"]) as handle:
-        refs = handle.references("alpha.py", 1, 5, "gamma")
+        refs = handle.references("alpha.py", "gamma", 1, 5)
     assert [(r.path, r.line, r.column) for r in refs] == [(tmp_path / "alpha.py", 1, 4)]

@@ -757,24 +757,21 @@ class EditSession:
     def rename_symbol(
         self,
         path: str | Path,
-        line: int | None,
-        column: int | None,
         old_name: str,
         new_name: str,
+        line: int | None = None,
+        column: int | None = None,
     ) -> list[Path]:
         """LSP-grade rename of the symbol at (line, column). `old_name`
         must match what the position resolves to. Stages every changed
-        file. Pass line=None, column=None to resolve the definition
-        by `old_name` instead; an ambiguous name lists the candidates
-        and asks for a position."""
-        from pyedit import syntax
+        file. Without a position the definition is found by
+        `old_name`; an ambiguous name lists the candidates and asks
+        for a position."""
+        from pyedit import rope, syntax
 
-        if line is None or column is None:
-            if line is not None or column is not None:
-                raise ValueError("pass both line and column, or neither")
-            line, column = syntax.locate_definition(self, path, old_name)
-        from pyedit import rope
-
+        line, column = syntax.symbol_position(
+            self, path, old_name, line, column, syntax.RENAME_SIGNATURE
+        )
         return rope.rename_symbol(self, path, line, column, old_name, new_name)
 
     def rename_module(
@@ -789,19 +786,18 @@ class EditSession:
     def references(
         self,
         path: str | Path,
-        line: int | None,
-        column: int | None,
         name: str,
+        line: int | None = None,
+        column: int | None = None,
     ) -> list[Reference]:
         """Every occurrence of the symbol at (line, column); `name` must
-        match the identifier there. Lines are 1-based. Pass
-        line=None, column=None to locate the definition by `name`."""
+        match the identifier there. Lines are 1-based. Without a
+        position the definition is found by `name`."""
         from pyedit import rope, syntax
 
-        if line is None or column is None:
-            if line is not None or column is not None:
-                raise ValueError("pass both line and column, or neither")
-            line, column = syntax.locate_definition(self, path, name)
+        line, column = syntax.symbol_position(
+            self, path, name, line, column, syntax.REFERENCES_SIGNATURE
+        )
         return rope.references(self, path, line, column, name)
 
     def node_at(self, path: str | Path, line: int, column: int) -> syntax.NodeInfo:

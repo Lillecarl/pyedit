@@ -273,7 +273,7 @@ class LspSession:
     """A language server bound to an edit session.
 
     with pyedit.lsp(["rust-analyzer"]) as lsp:
-        lsp.rename_symbol("src/main.rs", 12, 6, "old_name", "new_name")
+        lsp.rename_symbol("src/main.rs", "old_name", "new_name", 12, 6)
 
     The context manager owns the server process and a background event
     loop; operations block until the server answers. Servers are
@@ -350,14 +350,13 @@ class LspSession:
     def rename_symbol(
         self,
         path: str | Path,
-        line: int | None,
-        column: int | None,
         old_name: str,
         new_name: str,
+        line: int | None = None,
+        column: int | None = None,
     ) -> list[Path]:
-        """Rename the symbol at (line, column) server-wide; pass
-        line=None, column=None to resolve the definition by
-        `old_name` instead.
+        """Rename the symbol at (line, column) server-wide; without a
+        position the definition is found by `old_name`.
 
         `old_name` must match the token at the position, so a cursor
         slightly off fails loudly instead of renaming the wrong thing.
@@ -365,10 +364,9 @@ class LspSession:
         """
         from pyedit import syntax
 
-        if line is None or column is None:
-            if line is not None or column is not None:
-                raise ValueError("pass both line and column, or neither")
-            line, column = syntax.locate_definition(self._session, path, old_name)
+        line, column = syntax.symbol_position(
+            self._session, path, old_name, line, column, syntax.RENAME_SIGNATURE
+        )
         return self._call(
             self._rename_symbol(
                 self._session.canon(path), line, column, old_name, new_name
@@ -378,21 +376,20 @@ class LspSession:
     def references(
         self,
         path: str | Path,
-        line: int | None,
-        column: int | None,
         name: str,
+        line: int | None = None,
+        column: int | None = None,
     ) -> list[Reference]:
-        """Every reference to the symbol at (line, column); pass
-        line=None, column=None to locate the definition by `name`.
+        """Every reference to the symbol at (line, column); without a
+        position the definition is found by `name`.
 
         `name` must match the token at the position.
         """
         from pyedit import syntax
 
-        if line is None or column is None:
-            if line is not None or column is not None:
-                raise ValueError("pass both line and column, or neither")
-            line, column = syntax.locate_definition(self._session, path, name)
+        line, column = syntax.symbol_position(
+            self._session, path, name, line, column, syntax.REFERENCES_SIGNATURE
+        )
         return self._call(
             self._references(self._session.canon(path), line, column, name)
         )

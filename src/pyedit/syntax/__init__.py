@@ -14,7 +14,7 @@ import importlib
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from pyedit.diff import display_path
 from pyedit.syntax.nodes import (
@@ -210,6 +210,33 @@ def locate_definition(
         f"{name!r} is defined {len(matches)} times in {display}: "
         f"{listed} -- pass line and column"
     )
+
+
+RENAME_SIGNATURE: Final = (
+    "rename_symbol(path, old_name, new_name, line=None, column=None)"
+)
+REFERENCES_SIGNATURE: Final = "references(path, name, line=None, column=None)"
+
+
+def symbol_position(
+    session: EditSession,
+    path: str | Path,
+    name: object,
+    line: int | None,
+    column: int | None,
+    signature: str,
+) -> tuple[int, int]:
+    """The position a rename or references call acts on: (line, column)
+    when both are given, else the definition of `name`."""
+    if not isinstance(name, str):
+        # a position passed before the names, `(path, 12, 6, "a", "b")`,
+        # puts an int here
+        raise TypeError(f"expected {signature}; got name {name!r}")
+    if line is None and column is None:
+        return locate_definition(session, path, name)
+    if line is None or column is None:
+        raise ValueError("pass both line and column, or neither")
+    return line, column
 
 
 def node_at(session: EditSession, path: str | Path, line: int, column: int) -> NodeInfo:
