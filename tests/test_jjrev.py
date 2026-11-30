@@ -2,12 +2,13 @@
 
 Everything here runs against fakes: pyjj is an optional dependency
 and no test may need the real package or a jj binary. The fakes mirror
-the pyjj surface jjrev uses (open/resolve/read_file/is_executable/
-list_files/atomic/restore/describe/conflicts/operation_id/settings,
-the author rewrite through tx.transaction, Signature/Timestamp
-constructors, plus the entry snapshot atomic() takes and the checkout
-it writes on exit); restore copies exact bytes the way jj restore
-does, never a merge. Rebase itself is jj's half and live-covered;
+the pyjj surface jjrev uses (open, repo[rev], revs, transaction,
+restore/describe/new/rebase, operation.id, settings, and the binding
+commits behind `.raw`: read_file/is_executable/list_files, the author
+rewrite through tx.raw, pyjj.raw's Signature/Timestamp constructors,
+plus the entry snapshot a transaction takes and the checkout it writes
+on exit); restore copies exact bytes the way jj restore does, never a
+merge. One fake commit stands in for both layers. Rebase itself is jj's half and live-covered;
 the fakes pin our half: exact bytes into the target, metadata in the
 same block, the working copy put back, conflicts reported.
 """
@@ -29,12 +30,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 
-class FakeId:
-    def __init__(self, value: str):
-        self.value = value
+class FakeId(str):
+    """Both id shapes: pyjj's str with short(), the binding's hex()."""
 
     def hex(self):
-        return self.value
+        return str(self)
+
+    def short(self, length: int = 8):
+        return str(self)[:length]
 
 
 class FakeCommit:
@@ -61,6 +64,14 @@ class FakeCommit:
     @property
     def id(self):
         return FakeId(self._id)
+
+    @property
+    def raw(self):
+        return self
+
+    @property
+    def subject(self):
+        return (self.description.splitlines() or [""])[0]
 
     @property
     def parent_ids(self):
@@ -103,16 +114,23 @@ class FakeSignature:
         self.timestamp = timestamp or FakeTimestamp()
 
 
+def _opened(repo: FakeRepo, snapshot: bool) -> FakeRepo:
+    """pyjj.open snapshots unless told not to. A snapshot here would
+    fold a dirty working copy into @ before jjrev compares them."""
+    if snapshot:
+        repo.snapshot()
+    return repo
+
+
 def fake_module(repo: FakeRepo):
     """A pyjj stand-in with the constructors jjrev reaches for."""
     module = types.SimpleNamespace()
 
-    def fake_open(path: str) -> FakeRepo:
-        return repo
+    def fake_open(path: str, *, snapshot: bool = True) -> FakeRepo:
+        return _opened(repo, snapshot)
 
     module.open = fake_open
-    module.Signature = FakeSignature
-    module.Timestamp = FakeTimestamp
+    module.raw = types.SimpleNamespace(Signature=FakeSignature, Timestamp=FakeTimestamp)
     return module
 
 
@@ -168,9 +186,8 @@ class FakeTx:
         self.rebased = []
         self.raw = FakeRawTx(repo)
 
-    @property
-    def transaction(self):
-        return self.raw
+    def __getitem__(self, rev: str):
+        return self.repo.resolve(rev)
 
     def describe(self, revision: str | FakeCommit, message: str):
         target = (
@@ -201,10 +218,12 @@ class FakeTx:
         self.repo.created.append(child)
         return child
 
-    def rebase(self, revisions: Iterable[FakeCommit], after: str):
+    def rebase(self, *, revisions: FakeCommit | Iterable[FakeCommit], after: str):
         """`rebase -r X -A REV`: REV's other children move onto X,
         keeping their other parents. Parents only: merging content is
         jj's half, covered live."""
+        if isinstance(revisions, FakeCommit):
+            revisions = [revisions]
         moved = [commit.id.hex() for commit in revisions]
         self.rebased.append((moved, after))
         anchor = self.repo.resolve(after).id.hex()
@@ -221,10 +240,11 @@ class FakeTx:
         self,
         paths: Iterable[str] | None,
         into: str | FakeCommit = "@",
-        from_revision: str | None = None,
+        from_: str | None = None,
     ):
+        from_revision = from_
         if from_revision is None:
-            raise FakeError("mirror: restore needs from_revision")
+            raise FakeError("mirror: restore needs from_")
         # None paths carry the whole source tree, the way the
         # binding restores everything when paths is None; a commit
         # object into records under its own id
@@ -335,7 +355,26 @@ class FakeRepo:
 
     @property
     def root(self):
-        return self._root
+        return Path(self._root)
+
+    @property
+    def raw(self):
+        return self._repo
+
+    @property
+    def operation(self):
+        return types.SimpleNamespace(id="op999")
+
+    def __getitem__(self, rev: str):
+        return self.resolve(rev)
+
+    def revs(self, rev: str):
+        if rev == "conflicts()":
+            return list(self.conflicted)
+        return self.revset(rev)
+
+    def transaction(self, description: str, allow_conflicts: bool = False):
+        return FakeAtomic(self, description, allow_conflicts)
 
     def resolve(self, rev: str):
         if rev == "@" and self.moved and self.at_new is not None:
@@ -382,16 +421,6 @@ class FakeRepo:
             parents=old.parent_ids,
         )
 
-    def conflicts(self):
-        return list(self.conflicted)
-
-    def atomic(self, description: str, allow_conflicts: bool = False):
-        return FakeAtomic(self, description, allow_conflicts)
-
-    @property
-    def operation_id(self):
-        return "op999"
-
 
 def fake_repo(root: Path, monkeypatch: pytest.MonkeyPatch):
     (root / "a.py").write_text("old\n")
@@ -428,8 +457,8 @@ def test_export_materializes_bytes_modes_and_links(
     repo = FakeRepo({"@-": target}, str(tmp_path))
     module = types.SimpleNamespace()
 
-    def fake_open(path: str) -> FakeRepo:
-        return repo
+    def fake_open(path: str, *, snapshot: bool = True) -> FakeRepo:
+        return _opened(repo, snapshot)
 
     module.open = fake_open
     monkeypatch.setattr(jjrev, "pyjj", module)
@@ -448,8 +477,8 @@ def test_export_unreadable_entry_is_loud(
     repo = FakeRepo({"@-": target}, str(tmp_path))
     module = types.SimpleNamespace()
 
-    def fake_open(path: str) -> FakeRepo:
-        return repo
+    def fake_open(path: str, *, snapshot: bool = True) -> FakeRepo:
+        return _opened(repo, snapshot)
 
     module.open = fake_open
     monkeypatch.setattr(jjrev, "pyjj", module)
@@ -705,8 +734,8 @@ def test_divergent_tip_content_stays_out_of_target(
     repo = FakeRepo({"@": at, "@-": target}, str(tmp_path))
     module = types.SimpleNamespace()
 
-    def fake_open(path: str) -> FakeRepo:
-        return repo
+    def fake_open(path: str, *, snapshot: bool = True) -> FakeRepo:
+        return _opened(repo, snapshot)
 
     module.open = fake_open
     monkeypatch.setattr(jjrev, "pyjj", module)
@@ -731,8 +760,8 @@ def test_rev_naming_wc_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = FakeRepo({"@": at}, str(tmp_path))
     module = types.SimpleNamespace()
 
-    def fake_open(path: str) -> FakeRepo:
-        return repo
+    def fake_open(path: str, *, snapshot: bool = True) -> FakeRepo:
+        return _opened(repo, snapshot)
 
     module.open = fake_open
     monkeypatch.setattr(jjrev, "pyjj", module)

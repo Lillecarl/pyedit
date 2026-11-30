@@ -15,6 +15,11 @@ transaction as the tree restore, so one op holds the whole amend.
 
 pyjj is a soft dependency: it is simply absent when the distributor
 leaves it out of the runtime closure, and only -r needs it.
+
+Every `pyjj.open` here passes `snapshot=False`: a snapshot would fold
+a dirty working copy into @ before the clean check compares them, and
+a dry run would write an operation. The transaction snapshots on entry,
+which is where the amend wants it.
 """
 
 from __future__ import annotations
@@ -67,7 +72,7 @@ def find_repo_root(start: Path) -> Path:
     """The workspace root containing `start`; loud when there is none."""
     require_pyjj()
     try:
-        return Path(require_pyjj().open(str(start)).root).resolve()
+        return require_pyjj().open(str(start), snapshot=False).root.resolve()
     except Exception as err:
         raise JjRevError(f"no jj repository contains {start}: {err}") from err
 
@@ -80,8 +85,8 @@ def resolve_ids(repo_root: Path, rev: str) -> tuple[str, str]:
     """
     require_pyjj()
     try:
-        repo = require_pyjj().open(str(repo_root))
-        return _hex(repo.resolve(rev)), _hex(repo.resolve("@"))
+        repo = require_pyjj().open(str(repo_root), snapshot=False)
+        return str(repo[rev].id), str(repo["@"].id)
     except JjRevError:
         raise
     except Exception as err:
@@ -89,6 +94,7 @@ def resolve_ids(repo_root: Path, rev: str) -> tuple[str, str]:
 
 
 def _hex(commit: Any) -> str:
+    """A binding commit's id as hex."""
     return commit.id.hex()
 
 
@@ -102,8 +108,8 @@ def export_tree(repo_root: Path, rev: str, dest: Path) -> list[str]:
     """
     require_pyjj()
     try:
-        repo = require_pyjj().open(str(repo_root))
-        target = repo.resolve(rev)
+        repo = require_pyjj().open(str(repo_root), snapshot=False)
+        target = repo[rev].raw
         names = target.list_files(None)
     except JjRevError:
         raise
@@ -137,13 +143,10 @@ def export_tree(repo_root: Path, rev: str, dest: Path) -> list[str]:
 
 def _conflict_names(repo: Any) -> list[str]:
     """Short id plus subject for every commit carrying markers."""
-    names = []
-    for commit in repo.conflicts():
-        subject = (commit.description or "").splitlines()
-        names.append(
-            f"{commit.id.hex()[:12]} {subject[0] if subject else '(no description)'}"
-        )
-    return names
+    return [
+        f"{commit.id.short(12)} {commit.subject or '(no description)'}"
+        for commit in repo.revs("conflicts()")
+    ]
 
 
 def amend_commit(
@@ -181,9 +184,9 @@ def amend_commit(
     if not changes and not meta:
         raise JjRevError("nothing to amend")
     try:
-        repo = require_pyjj().open(str(repo_root))
-        target = repo.resolve(rev)
-        at = repo.resolve("@")
+        repo = require_pyjj().open(str(repo_root), snapshot=False)
+        target = repo[rev].raw
+        at = repo["@"].raw
         target_files = set(target.list_files(None))
     except JjRevError:
         raise
@@ -202,24 +205,23 @@ def amend_commit(
     for rel, new in changes.items():
         _write_wc(repo_root, target, rel, new)
     try:
-        with repo.atomic(f"pyedit -r {rev}", allow_conflicts=True) as tx:
+        with repo.transaction(f"pyedit -r {rev}", allow_conflicts=True) as tx:
             if changes:
                 # the entry snapshot took the vehicle into @: put @ back
                 # first, so the rewrite of REV rebases the pre-run @ and
-                # jj merges the change into it as for any descendant
-                vehicle = repo.resolve("@")
-                tx.restore(sorted(changes), into="@", from_revision=wc_hex)
-                written = tx.restore(sorted(changes), into=rev, from_revision=vehicle)
+                # jj merges the change into it as for any descendant.
+                # By id, not as a Commit: a Commit follows its change,
+                # and the @ restore rewrites that change.
+                vehicle = str(tx["@"].id)
+                tx.restore(sorted(changes), into="@", from_=wc_hex)
+                written = tx.restore(sorted(changes), into=rev, from_=vehicle)
             else:
-                # metadata-only: the pre-block commit is the state the
-                # transaction started from, which is what a rewrite
-                # takes
-                written = repo.resolve(rev)
+                written = tx[rev]
             written = _apply_meta(repo, tx, written, meta)
-        op = repo.operation_id
+        op = repo.operation.id
     except Exception as err:
         raise JjRevError(f"amending {rev!r} failed: {err}") from err
-    _verify_rebased(repo_root, repo.resolve("@"), saved, rev, op)
+    _verify_rebased(repo_root, repo["@"].raw, saved, rev, op)
     return _hex(written), op, _conflict_names(repo)
 
 
@@ -245,9 +247,9 @@ def create_after(
     if not changes:
         raise JjRevError("nothing to commit: the scope staged no changes")
     try:
-        repo = require_pyjj().open(str(repo_root))
-        base = repo.resolve(rev)
-        at = repo.resolve("@")
+        repo = require_pyjj().open(str(repo_root), snapshot=False)
+        base = repo[rev].raw
+        at = repo["@"].raw
     except JjRevError:
         raise
     except Exception as err:
@@ -271,16 +273,16 @@ def create_after(
     wc_hex = _hex(at)
     base_hex = _hex(base)
     try:
-        with repo.atomic(f"pyedit commit after {rev}", allow_conflicts=True) as tx:
+        with repo.transaction(f"pyedit commit after {rev}", allow_conflicts=True) as tx:
             # as in amend_commit: @ goes back to its pre-run bytes
-            # before anything rebases it
-            vehicle = repo.resolve("@")
-            tx.restore(sorted(changes), into="@", from_revision=wc_hex)
-            new = tx.new([base_hex], message=message, edit=False)
-            new = tx.restore(None, into=new, from_revision=base_hex)
-            new = tx.restore(sorted(changes), into=new, from_revision=vehicle)
-            new_hex = _hex(new)
-            raw = tx.transaction
+            # before anything rebases it, and the vehicle goes by id
+            vehicle = str(tx["@"].id)
+            tx.restore(sorted(changes), into="@", from_=wc_hex)
+            new = tx.new(base_hex, message, edit=False)
+            new = tx.restore(None, into=new, from_=base_hex)
+            new = tx.restore(sorted(changes), into=new, from_=vehicle)
+            new_hex = str(new.id)
+            raw = tx.raw
             # the transaction's ids, not the repo's: the @ restore
             # above already rewrote a child that is @
             kids = [
@@ -294,13 +296,13 @@ def create_after(
                 raw.check_rewritable(repo.settings, kids)
                 # rebase -A, not set_parents: set_parents keeps each
                 # child's tree, which then reverts the inserted change
-                tx.rebase([new], after=base_hex)
+                tx.rebase(revisions=new, after=base_hex)
                 (moved,) = raw.revset(repo.settings, f"{base_hex}+")
                 new_hex = moved.hex()
-        op = repo.operation_id
+        op = repo.operation.id
     except Exception as err:
         raise JjRevError(f"committing after {rev!r} failed: {err}") from err
-    _verify_rebased(repo_root, repo.resolve("@"), saved, rev, op)
+    _verify_rebased(repo_root, repo["@"].raw, saved, rev, op)
     return new_hex, op, _conflict_names(repo)
 
 
@@ -348,10 +350,10 @@ def target_meta(repo_root: Path, rev: str) -> dict[str, str]:
     """
     require_pyjj()
     try:
-        repo = require_pyjj().open(str(repo_root))
-        target = repo.resolve(rev)
+        repo = require_pyjj().open(str(repo_root), snapshot=False)
+        target = repo[rev]
         return {
-            "description": target.description or "",
+            "description": target.description,
             "author": _format_author(target.author),
         }
     except Exception as err:
@@ -366,51 +368,45 @@ def retitle(repo_root: Path, rev: str, meta: dict[str, str]) -> str:
     """
     require_pyjj()
     try:
-        repo = require_pyjj().open(str(repo_root))
-        with repo.atomic(f"pyedit -r {rev} (metadata)", allow_conflicts=True) as tx:
-            _apply_meta(repo, tx, repo.resolve(rev), meta)
-        return repo.operation_id
+        repo = require_pyjj().open(str(repo_root), snapshot=False)
+        with repo.transaction(
+            f"pyedit -r {rev} (metadata)", allow_conflicts=True
+        ) as tx:
+            _apply_meta(repo, tx, tx[rev], meta)
+        return repo.operation.id
     except Exception as err:
         raise JjRevError(f"setting metadata at {rev!r} failed: {err}") from err
 
 
 def _apply_meta(repo: Any, tx: Any, commit: Any, meta: dict[str, str]) -> Any:
-    """Description then author onto `commit`, inside the open block.
+    """Description then author onto `commit`, inside the open block;
+    returns the binding commit written last.
 
-    `describe` takes the commit object itself rather than a revset:
-    it is already the transaction's state, so no second resolution
-    can land on a commit the block replaced. The author has no
-    wrapper verb (a pyjj-side verb is the honest fix), so the raw
-    transaction rewrites it through the public builder.
+    `describe` takes the commit itself rather than a revset: a
+    `pyjj.Commit` follows its change through the block's rewrites.
+    The author has no verb (a pyjj-side verb is the honest fix), so
+    the binding transaction rewrites it through the public builder.
     """
     if "description" in meta:
-        commit = tx.describe(commit, message=meta["description"])
+        commit = tx.describe(commit, meta["description"])
     if "author" in meta:
-        commit = _rewrite_author(repo, tx, commit, meta["author"])
-    return commit
+        return _rewrite_author(repo, tx, commit.raw, meta["author"])
+    return commit.raw
 
 
 def _rewrite_author(repo: Any, tx: Any, commit: Any, who: str) -> Any:
     """A new "Name <email>" on `commit`, keeping its timestamp."""
-    module = require_pyjj()
+    raw = require_pyjj().raw
     name, email = _split_author(_parse_author(who))
     try:
-        stamp = module.Timestamp(
+        stamp = raw.Timestamp(
             commit.author.timestamp.millis_since_epoch,
             commit.author.timestamp.tz_offset_minutes,
         )
-        builder = tx.transaction.rewrite_commit(repo.settings, commit).set_author(
-            module.Signature(name, email, stamp)
+        builder = tx.raw.rewrite_commit(repo.settings, commit).set_author(
+            raw.Signature(name, email, stamp)
         )
-        inner = getattr(repo, "_repo", None)
-        if inner is None:
-            raise JjRevError(
-                "pyjj no longer exposes the readonly repo; "
-                "the author rewrite needs a pyjj author verb"
-            )
-        return builder.write(inner)
-    except JjRevError:
-        raise
+        return builder.write(repo.raw)
     except Exception as err:
         raise JjRevError(f"cannot set author: {err}") from err
 
