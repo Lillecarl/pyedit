@@ -33,7 +33,7 @@ from pathlib import Path
 FRONTMATTER = """\
 ---
 name: pyedit
-description: Scripted multi-file edits with dry-run diffs. Use it for an edit the plain file tools handle badly - several files at once, one file in many places, a rename across a tree - and to stage a patch somebody else wrote (an OpenAI V4A envelope or a unified diff). Also gives tree-sitter outlines, queries, syntax checks, and import-aware renames through rope or a language server.
+description: Scripted multi-file edits with dry-run diffs. Use it for an edit the plain file tools handle badly - several files at once, one file in many places, a rename across a tree, replacing a definition by name - and to stage a patch somebody else wrote (an OpenAI V4A envelope or a unified diff). Also gives tree-sitter outlines, queries, syntax checks, and import-aware renames through rope or a language server.
 ---
 
 """
@@ -83,8 +83,11 @@ headers (`a/`, `b/`, `/dev/null`); binary and symlink changes are
 one-line notes. Replay it by id, never by piping the text back.
 
 Never filter pyedit's output (`| tail`, `| grep`): ids and errors
-are in it. A diff too long to read goes to `-o FILE` (MCP
-`output`); read the file only where the stat looks wrong.
+are in it. For a short result pass `-o FILE` (MCP `output`): the
+diff goes to the file, the result keeps the ids and a per-file stat.
+Use it when the diff is long, and when applying an id already
+reviewed (`pyedit apply ID -o FILE`); read the file only where the
+stat looks wrong.
 
 ## MCP server
 
@@ -102,9 +105,10 @@ stay minimal.
 | `-r REV` | `revision` |
 | `-o FILE` | `output` (result has `diff_file`, no `diff`) |
 
-Ids work on both surfaces; prefer the tool. Each call runs in its own
-process: a timeout fails that call only, and what the script prints
-comes back as `stdout`.
+`apply_id` takes no `script`: apply the id, then send the next
+script as its own call. Ids work on both surfaces; prefer the tool.
+Each call runs in its own process: a timeout fails that call only,
+and what the script prints comes back as `stdout`.
 
 ## Dry-run ids and undo
 
@@ -530,6 +534,14 @@ Svelte `<script>`/`<style>` bodies are checked as JS/TS/CSS (`check` only;
 Mechanical pattern rewrite:
 
     pyedit.edit_re("src/app.py", r"variables\\[\\"(\\w+)\\"\\]", r"args.\\1")
+
+Replace a whole definition by name (not `str.index` slicing):
+
+    d = next(n for n in pyedit.outline(p) if n.name == "parse")
+    pyedit.edit(p, d.text, new, start_line=d.start_line, stop_line=d.end_line)
+    # d.text starts at the keyword: decorators and attributes sit above
+    # it and stay; indent only new's later lines. Names are unqualified:
+    # two `run` methods need a filter on kind or start_line
 
 Structural rewrite with ast + splice:
 
