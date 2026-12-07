@@ -18,6 +18,7 @@ import asyncio
 import logging
 import re
 import threading
+from collections import deque
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ _Fingerprint = tuple[str, int, int, int, int, str]
 _ServerMessage = (
     types.ShowMessageParams | types.LogMessageParams | types.ShowMessageRequestParams
 )
+
+_STDERR_TAIL_LINES = 20
 
 _MESSAGE_LEVELS = {
     types.MessageType.Error: logging.ERROR,
@@ -309,6 +312,7 @@ class LspSession:
         self._connect_error: BaseException | None = None
         self._to_server: _FeedWriter | None = None
         self._to_client: _FeedWriter | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
 
     def __enter__(self) -> LspSession:
         self._ready = threading.Event()
@@ -317,9 +321,13 @@ class LspSession:
             target=self._thread_main, name="pyedit-lsp", daemon=True
         )
         self._thread.start()
-        if not self._ready.wait(self._timeout):
+        ready = self._ready.wait(self._timeout)
+        if not ready or isinstance(self._connect_error, TimeoutError):
             self._kill()
-            raise RuntimeError("the language server did not initialize in time")
+            raise TimeoutError(
+                f"{self._server_name()} did not answer initialize within "
+                f"{self._timeout:g}s{self._stderr_note()}"
+            ) from None
         if self._connect_error is not None:
             self._kill()
             raise self._connect_error
@@ -548,7 +556,28 @@ class LspSession:
 
     def _call(self, coro: Coroutine[Any, Any, _T]) -> _T:
         assert self._loop is not None
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(self._timeout)
+        name = coro.__name__.lstrip("_")
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            return future.result(self._timeout)
+        except TimeoutError:
+            future.cancel()
+            raise TimeoutError(
+                f"{self._server_name()} did not answer {name} within "
+                f"{self._timeout:g}s{self._stderr_note()}"
+            ) from None
+
+    def _server_name(self) -> str:
+        return self._command[0] if self._command else "the language server"
+
+    def _stderr_note(self) -> str:
+        if not self._stderr_tail:
+            return ""
+        return "; its stderr ended with:\n" + "\n".join(self._stderr_tail)
+
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        while line := await stream.readline():
+            self._stderr_tail.append(line.decode(errors="replace").rstrip())
 
     def _thread_main(self) -> None:
         loop, ready = self._loop, self._ready
@@ -588,6 +617,15 @@ class LspSession:
             )
         else:
             await client.start_io(*self._command)
+            # pygls 2.1.1 pipes the server's stderr and never reads it. A
+            # server that logs past the 64 KiB pipe buffer blocks on its
+            # next write and stops answering: pyrefly logs ~460 KB
+            # opening a 1000-file tree.
+            server = client._server
+            if server is not None and server.stderr is not None:
+                self._tasks.append(
+                    asyncio.create_task(self._drain_stderr(server.stderr))
+                )
         result = await asyncio.wait_for(
             client.protocol.send_request_async(
                 "initialize",

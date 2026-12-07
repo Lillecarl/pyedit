@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -985,3 +986,41 @@ def test_pyright_sees_staged_content_not_disk(tmp_path: Path) -> None:
     with LspSession(session, [_pyright, "--stdio"]) as handle:
         refs = handle.references("alpha.py", "gamma", 1, 5)
     assert [(r.path, r.line, r.column) for r in refs] == [(tmp_path / "alpha.py", 1, 4)]
+
+
+def _server_script(tmp_path: Path, prelude: str) -> list[str]:
+    """A real pygls server in a subprocess that runs `prelude` first."""
+    script = tmp_path / "server" / "serve.py"
+    script.parent.mkdir()
+    script.write_text(
+        "import sys, time\n"
+        "from pygls.lsp.server import LanguageServer\n"
+        f"{prelude}\n"
+        "LanguageServer('stub', '0').start_io()\n"
+    )
+    return [sys.executable, str(script)]
+
+
+def test_server_stderr_past_the_pipe_buffer_does_not_stall(tmp_path: Path) -> None:
+    # 512 KiB is eight pipe buffers: an undrained pipe blocks the write
+    # before the server ever reads initialize
+    command = _server_script(
+        tmp_path, "sys.stderr.write(('x' * 1023 + '\\n') * 512); sys.stderr.flush()"
+    )
+    (tmp_path / "project").mkdir()
+    session = EditSession(respect_gitignore=False, root=tmp_path / "project")
+    with LspSession(session, command, timeout=10) as handle:
+        assert handle.diagnostics_for("a.py") == []
+
+
+def test_unanswered_request_names_itself_and_the_server_stderr(tmp_path: Path) -> None:
+    command = _server_script(
+        tmp_path, "print('stuck loading', file=sys.stderr, flush=True); time.sleep(60)"
+    )
+    (tmp_path / "project").mkdir()
+    session = EditSession(respect_gitignore=False, root=tmp_path / "project")
+    with (
+        pytest.raises(TimeoutError, match=r"initialize within 2s(.|\n)*stuck loading"),
+        LspSession(session, command, timeout=2),
+    ):
+        pass
