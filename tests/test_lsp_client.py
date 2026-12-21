@@ -765,6 +765,39 @@ def test_quickfix_expands_to_diagnostic_ranges(stub_project: EditSession) -> Non
     assert stub_project.read("a.py") == "import json\n\n" + body
 
 
+def test_quickfix_follows_diagnostics_below_an_inserted_import(
+    stub_project: EditSession,
+) -> None:
+    stub = Stub()
+    body = "print(json.dumps(1))\nprint(shlex.quote(''))\n"
+    (stub_project.root / "a.py").write_text(body)
+    stub_project.write("a.py", body)
+    diags = [
+        types.Diagnostic(range=rng(0, 6, 0, 10), message="unknown `json`"),
+        types.Diagnostic(range=rng(1, 6, 1, 11), message="unknown `shlex`"),
+    ]
+
+    def on_open(server: LanguageServer, uri: str) -> None:
+        server.protocol.notify(
+            types.TEXT_DOCUMENT_PUBLISH_DIAGNOSTICS,
+            types.PublishDiagnosticsParams(uri=uri, diagnostics=diags),
+        )
+
+    stub.on_open = on_open
+    uri = (stub_project.root / "a.py").as_uri()
+    stub.answers[("codeAction", uri, ("quickfix",))] = []
+    stub.ranged[("codeAction", uri, ("quickfix",), (1, 6, 1, 11))] = _insert_imports(
+        uri, ["import shlex"]
+    )
+    # `json` sits one line lower once `import shlex` is in
+    stub.ranged[("codeAction", uri, ("quickfix",), (1, 6, 1, 10))] = _insert_imports(
+        uri, ["import json"]
+    )
+    with LspSession(stub_project, [], in_memory=stub.run) as handle:
+        handle.code_action("a.py", "quickfix", only_titles=("Insert import",))
+    assert stub_project.read("a.py") == "import json\nimport shlex\n" + body
+
+
 def _insert_imports(uri: str, lines: Iterable[str]) -> list[types.CodeAction]:
     """One "Insert import" quickfix per import line, all at the top."""
     return [

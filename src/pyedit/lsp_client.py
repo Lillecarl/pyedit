@@ -15,6 +15,8 @@ requested, servers that only offer utf-16 get their columns converted.
 from __future__ import annotations
 
 import asyncio
+import copy
+import difflib
 import logging
 import re
 import threading
@@ -140,6 +142,35 @@ def _selectable(
         if only_titles and not title.startswith(only_titles):
             continue
         kept.append(action)
+    return kept
+
+
+def _follow_lines(
+    diags: list[types.Diagnostic], before: str, after: str
+) -> list[types.Diagnostic]:
+    """`diags` with ranges moved from `before` to `after`, in order.
+
+    A range moves only when its first and last lines are unchanged; a
+    diagnostic on a line the edit touched is dropped, since its
+    columns no longer say anything."""
+    moved: dict[int, int] = {}
+    matcher = difflib.SequenceMatcher(
+        None, before.split("\n"), after.split("\n"), autojunk=False
+    )
+    for tag, i1, i2, j1, _ in matcher.get_opcodes():
+        if tag == "equal":
+            moved.update((i, j1 + i - i1) for i in range(i1, i2))
+    kept = []
+    for diag in diags:
+        start, end = diag.range.start, diag.range.end
+        if start.line not in moved or end.line not in moved:
+            continue
+        follow = copy.copy(diag)
+        follow.range = types.Range(
+            start=types.Position(moved[start.line], start.character),
+            end=types.Position(moved[end.line], end.character),
+        )
+        kept.append(follow)
     return kept
 
 
@@ -870,7 +901,17 @@ class LspSession:
             ),
             reverse=True,
         )
-        for diag in diags:
+        # an import lands above every diagnostic, so bottom-up order alone
+        # leaves the rest pointing one line too high
+        seen = session.read(path)
+        while diags:
+            current = session.read(path)
+            if current != seen and isinstance(current, str) and isinstance(seen, str):
+                diags = _follow_lines(diags, seen, current)
+                seen = current
+                if not diags:
+                    break
+            diag = diags.pop(0)
             await self._sync_documents(session)
             actions = await self._request(
                 "textDocument/codeAction",
