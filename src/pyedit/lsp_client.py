@@ -18,15 +18,16 @@ import asyncio
 import copy
 import difflib
 import logging
+import os
 import re
+import tempfile
 import threading
-from collections import deque
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import IO, TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -52,6 +53,7 @@ _ServerMessage = (
 )
 
 _STDERR_TAIL_LINES = 20
+_STDERR_TAIL_BYTES = 8192
 
 _MESSAGE_LEVELS = {
     types.MessageType.Error: logging.ERROR,
@@ -351,7 +353,7 @@ class LspSession:
         self._connect_error: BaseException | None = None
         self._to_server: _FeedWriter | None = None
         self._to_client: _FeedWriter | None = None
-        self._stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
+        self._stderr_file: IO[bytes] | None = None
 
     def __enter__(self) -> LspSession:
         self._ready = threading.Event()
@@ -362,10 +364,11 @@ class LspSession:
         self._thread.start()
         ready = self._ready.wait(self._timeout)
         if not ready or isinstance(self._connect_error, TimeoutError):
+            note = self._stderr_note()
             self._kill()
             raise TimeoutError(
                 f"{self._server_name()} did not answer initialize within "
-                f"{self._timeout:g}s{self._stderr_note()}"
+                f"{self._timeout:g}s{note}"
             ) from None
         if self._connect_error is not None:
             self._kill()
@@ -402,6 +405,8 @@ class LspSession:
         if not loop.is_running():
             loop.close()
         self._loop = None
+        if self._stderr_file is not None:
+            self._stderr_file.close()
 
     def rename_symbol(
         self,
@@ -619,13 +624,19 @@ class LspSession:
         return self._command[0] if self._command else "the language server"
 
     def _stderr_note(self) -> str:
-        if not self._stderr_tail:
+        log = self._stderr_file
+        if log is None or log.closed:
             return ""
-        return "; its stderr ended with:\n" + "\n".join(self._stderr_tail)
-
-    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
-        while line := await stream.readline():
-            self._stderr_tail.append(line.decode(errors="replace").rstrip())
+        # pread: the server shares this file offset, and a seek would
+        # move where its next write lands
+        size = os.fstat(log.fileno()).st_size
+        start = max(0, size - _STDERR_TAIL_BYTES)
+        data = os.pread(log.fileno(), size - start, start)
+        lines = data.decode(errors="replace").splitlines()
+        if not lines:
+            return ""
+        tail = lines[-_STDERR_TAIL_LINES:]
+        return "; its stderr ended with:\n" + "\n".join(tail)
 
     def _thread_main(self) -> None:
         loop, ready = self._loop, self._ready
@@ -664,16 +675,13 @@ class LspSession:
                 )
             )
         else:
-            await client.start_io(*self._command)
-            # pygls 2.1.1 pipes the server's stderr and never reads it. A
-            # server that logs past the 64 KiB pipe buffer blocks on its
-            # next write and stops answering: pyrefly logs ~460 KB
-            # opening a 1000-file tree.
-            server = client._server
-            if server is not None and server.stderr is not None:
-                self._tasks.append(
-                    asyncio.create_task(self._drain_stderr(server.stderr))
-                )
+            # a file, not a pipe: a pipe nobody reads fills, and the server
+            # blocks on its next write (pyrefly logs ~460 KB on a
+            # 1000-file tree). Stock pygls 2.1.1 hard-codes stderr=PIPE
+            # and rejects this keyword: openlawlibrary/pygls#675.
+            # lives as long as the server; _kill closes it
+            self._stderr_file = tempfile.TemporaryFile()  # noqa: SIM115
+            await client.start_io(*self._command, stderr=self._stderr_file)
         result = await asyncio.wait_for(
             client.protocol.send_request_async(
                 "initialize",

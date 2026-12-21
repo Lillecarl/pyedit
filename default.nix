@@ -11,10 +11,12 @@
   aid-models ? null,
 }:
 let
-  # pygls from the lillecarl fork until upstream takes the union-hook
-  # fix (Lillecarl/pygls#1): stock 2.1.1 cannot structure a server's
-  # initialize result when it advertises notebook sync, so `ruff
-  # server` never connects. Drop this override when the fix lands.
+  # pygls from the lillecarl fork (bookmark pyedit-pin) until upstream
+  # takes two fixes. Union hooks (Lillecarl/pygls#1): stock 2.1.1
+  # cannot structure a server's initialize result when it advertises
+  # notebook sync, so `ruff server` never connects. stderr
+  # (openlawlibrary/pygls#675): 2.1.1 hard-codes stderr=PIPE, and
+  # pyedit passes a file. Drop this override when both land.
   pyglsFork = pkgs.python3Packages.pygls.overrideAttrs {
     # Consumed as a library only: the fork's own suite (e2e servers
     # included) runs in its upstream CI, while pyedit's suite verifies
@@ -24,8 +26,8 @@ let
     src = pkgs.fetchFromGitHub {
       owner = "lillecarl";
       repo = "pygls";
-      rev = "b34a5059ad2e2aa5c131d1f38dec8f77dbc31088";
-      hash = "sha256-znZ5MViyqium9UK8wyNjVKYV98WIHbJ55B3uWfafWNU=";
+      rev = "c6e34e63378fbc178adce6283a540cce2635e0a1";
+      hash = "sha256-RbNRMiESmGFWlSuM25TAwESGGeuT+esFXrYUJBGT0tA=";
     };
   };
   # a real venv instead of nixpkgs' wrapper: sys.executable sees
