@@ -140,10 +140,12 @@ def test_tables_run_by_priority_then_table_order(
     tree: EditSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started: list[str] = []
+    syncs: list[str] = []
 
     class FakeLsp:
-        def __init__(self, session: object, command: list[str]) -> None:
+        def __init__(self, session: object, command: list[str], sync: str) -> None:
             started.append(command[0])
+            syncs.append(sync)
 
         def __enter__(self) -> FakeLsp:
             return self
@@ -171,6 +173,8 @@ def test_tables_run_by_priority_then_table_order(
     )
     lsppass.apply(tree, stage_all(tree), conf)
     assert started == ["high", "a", "b", "low"]
+    # the pass sends servers only what it staged
+    assert set(syncs) == {"staged"}
 
 
 def test_pass_forwards_only_titles(

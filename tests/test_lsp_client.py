@@ -766,6 +766,16 @@ def test_quickfix_expands_to_diagnostic_ranges(stub_project: EditSession) -> Non
     assert stub_project.read("a.py") == "import json\n\n" + body
 
 
+def test_staged_sync_opens_only_staged_files(stub_project: EditSession) -> None:
+    stub = Stub()
+    (stub_project.root / "a.py").write_text("a = 1\n")
+    (stub_project.root / "b.py").write_text("b = 1\n")
+    stub_project.write("a.py", "a = 2\n")
+    with LspSession(stub_project, [], in_memory=stub.run, sync="staged") as handle:
+        handle.references("a.py", "a", 1, 0)
+    assert stub.documents == {(stub_project.root / "a.py").as_uri(): "a = 2\n"}
+
+
 def test_quickfix_follows_diagnostics_below_an_inserted_import(
     stub_project: EditSession,
 ) -> None:

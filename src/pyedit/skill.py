@@ -152,7 +152,11 @@ diff, the stored patch and undo all show it. `{path}` expands to the
 absolute path. `[lsp.NAME]` servers (`priority`: higher first, ties in
 table order) run code actions then `format = true`
 formatting, over matching staged files before `[format]`;
-`only_titles` keeps actions by title prefix.
+`only_titles` keeps actions by title prefix. Servers get only the
+staged files and read the rest from disk; pyrefly finds names in other
+files only with `["pyrefly", "lsp", "--indexing-mode", "lazy-blocking"]`.
+`quickfix` + `only_titles = ["Insert import"]` adds missing imports; a
+name with several candidate modules gets none.
 `exclude` globs skip both passes; `/`/`~`-prefixed match absolute
 paths. Missing tools, failed actions and empty output fail
 closed.

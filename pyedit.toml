@@ -1,13 +1,6 @@
 # Dogfood: every staged .py file gets ruff fixes and format, then
 # pyrefly quickfixes. Vendored code is third-party: both passes
 # stand down there.
-#
-# Range caveat, measured: the bridge requests whole-file ranges.
-# Ruff and zuban answer file-wide, but pyrefly's error-driven
-# fixes (auto-import, ignore comments) need the error to contain
-# the request range -- a cursor, in practice -- so file-wide only
-# its range-blind fixes fire (unused-import removal). Its fixAll
-# kind covers redundant casts only.
 exclude = ["src/pyedit/vendor/**", "src/pyedit/corpus/**"]
 
 [lsp.ruff]
@@ -18,10 +11,12 @@ format = true
 
 # pyrefly first: its "Insert import" can land above
 # `from __future__`, and ruff's organizeImports, running after it,
-# moves the import below (#39)
+# moves the import below (#39). lazy-blocking: the pass opens only
+# staged files, and pyrefly finds names in the others only once it
+# has indexed them.
 [lsp.pyrefly]
 priority = 1
-command = ["pyrefly", "lsp"]
+command = ["pyrefly", "lsp", "--indexing-mode", "lazy-blocking"]
 suffixes = [".py"]
 actions = ["quickfix"]
 only_titles = ["Insert import", "Remove unused import"]

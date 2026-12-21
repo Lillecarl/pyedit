@@ -26,7 +26,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -327,8 +327,10 @@ class LspSession:
         timeout: float = 120.0,
         in_memory: _InMemoryServer | None = None,
         python_path: str | Path | None = None,
+        sync: Literal["tree", "staged"] = "tree",
     ) -> None:
         self._session = session
+        self._sync = sync
         self._command = list(command)
         self._timeout = timeout
         # test seam: an async stub server wired over in-memory streams
@@ -733,11 +735,18 @@ class LspSession:
         keeps the server from racing its own workspace scan on files we
         are about to ask about. Defaults to the bound session; callers
         inside a VFS scope pass the scope so the server sees it.
+
+        ``sync="staged"`` pushes only staged files, and the server reads
+        the rest from disk: what a code action on one file needs, at a
+        fraction of the cost. pyrefly checks every open document before
+        it answers, so opening the 1700-file pyterm tree took 27 s
+        against 0.7 s.
         """
         session = session if session is not None else self._session
         staged = session.staged()
-        paths = set(session.glob("**/*"))
-        paths.update(staged)
+        paths = set(staged) | set(self._pushed)
+        if self._sync == "tree":
+            paths.update(session.glob("**/*"))
         for path in sorted(paths):
             await self._sync_one(session, path, staged.get(path))
 

@@ -9,6 +9,11 @@ file with a matching suffix, and re-stages results through the
 session -- the diff, the stored patch and undo all carry them. Files
 matching `exclude` are skipped by both this pass and ``[format]``.
 
+The server is sent only the staged files and reads the rest from
+disk. A server that finds names in other files only after it indexes
+them (pyrefly) needs to index before it answers:
+``pyrefly lsp --indexing-mode lazy-blocking``.
+
 Never starts a server nothing matches. A server that fails to start,
 or an action that fails, fails the run with the table named;
 nothing is written.
@@ -54,7 +59,7 @@ def apply(
         if not paths:
             continue
         try:
-            with LspSession(session, table.command) as lsp:
+            with LspSession(session, table.command, sync="staged") as lsp:
                 for path in paths:
                     before = session.read(path)
                     for kind in table.actions:
