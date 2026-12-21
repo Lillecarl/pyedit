@@ -145,6 +145,12 @@ def _selectable(
     return kept
 
 
+def _kill_quietly(process: asyncio.subprocess.Process) -> None:
+    # it may exit between the returncode check and this call
+    with suppress(ProcessLookupError):
+        process.kill()
+
+
 def _follow_lines(
     diags: list[types.Diagnostic], before: str, after: str
 ) -> list[types.Diagnostic]:
@@ -367,18 +373,27 @@ class LspSession:
     def __exit__(self, *exc: object) -> None:
         if self._loop is None:
             return
+        future = asyncio.run_coroutine_threadsafe(self._shutdown(), self._loop)
         try:
-            asyncio.run_coroutine_threadsafe(self._shutdown(), self._loop).result(
-                self._timeout
-            )
+            future.result(self._timeout)
+        except TimeoutError:
+            future.cancel()
+            raise TimeoutError(
+                f"{self._server_name()} did not shut down within "
+                f"{self._timeout:g}s; killed it{self._stderr_note()}"
+            ) from None
         finally:
             self._kill()
 
     def _kill(self) -> None:
-        """Stop the loop and reap the thread, whatever state they are in."""
+        """Stop the loop, the server process and the thread, whatever
+        state they are in."""
         loop, thread = self._loop, self._thread
         if loop is None:
             return
+        server = self._client._server if self._client is not None else None
+        if server is not None and server.returncode is None:
+            loop.call_soon_threadsafe(_kill_quietly, server)
         loop.call_soon_threadsafe(loop.stop)
         if thread is not None:
             thread.join(self._timeout)

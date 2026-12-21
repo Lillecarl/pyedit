@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -32,7 +34,6 @@ from pyedit.session import EditSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
-    from pathlib import Path
 
     from pyedit.lsp_client import _FeedWriter
 
@@ -1021,7 +1022,9 @@ def test_pyright_sees_staged_content_not_disk(tmp_path: Path) -> None:
     assert [(r.path, r.line, r.column) for r in refs] == [(tmp_path / "alpha.py", 1, 4)]
 
 
-def _server_script(tmp_path: Path, prelude: str) -> list[str]:
+def _server_script(
+    tmp_path: Path, prelude: str, start: str = "LanguageServer('stub', '0').start_io()"
+) -> list[str]:
     """A real pygls server in a subprocess that runs `prelude` first."""
     script = tmp_path / "server" / "serve.py"
     script.parent.mkdir()
@@ -1029,7 +1032,7 @@ def _server_script(tmp_path: Path, prelude: str) -> list[str]:
         "import sys, time\n"
         "from pygls.lsp.server import LanguageServer\n"
         f"{prelude}\n"
-        "LanguageServer('stub', '0').start_io()\n"
+        f"{start}\n"
     )
     return [sys.executable, str(script)]
 
@@ -1044,6 +1047,40 @@ def test_server_stderr_past_the_pipe_buffer_does_not_stall(tmp_path: Path) -> No
     session = EditSession(respect_gitignore=False, root=tmp_path / "project")
     with LspSession(session, command, timeout=10) as handle:
         assert handle.diagnostics_for("a.py") == []
+
+
+def test_a_server_that_hangs_in_shutdown_is_killed(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    command = _server_script(
+        tmp_path,
+        f"open({str(pid_file)!r}, 'w').write(str(__import__('os').getpid()))",
+        start="server = LanguageServer('stub', '0')\n"
+        "server.feature('shutdown')(lambda params: time.sleep(60))\n"
+        "server.start_io()",
+    )
+    (tmp_path / "project").mkdir()
+    session = EditSession(respect_gitignore=False, root=tmp_path / "project")
+    with (
+        pytest.raises(TimeoutError, match=r"did not shut down within 3s; killed it"),
+        LspSession(session, command, timeout=3),
+    ):
+        pass
+    pid = int(pid_file.read_text())
+    # the test holds a pid, not a process handle: nothing to wait on
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # a zombie still answers kill(0); its state says it is gone
+    stat = Path(f"/proc/{pid}/stat")
+    return not (stat.exists() and stat.read_text().split(") ")[1].startswith("Z"))
 
 
 def test_unanswered_request_names_itself_and_the_server_stderr(tmp_path: Path) -> None:
