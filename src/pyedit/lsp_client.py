@@ -27,7 +27,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal, TypeVar
+from typing import IO, TYPE_CHECKING, Any, Literal, TypeVar, override
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -145,6 +145,23 @@ def _selectable(
             continue
         kept.append(action)
     return kept
+
+
+class _UnknownNotificationsAtDebug(logging.Filter):
+    """Turn pygls's warning about a server notification nobody handles
+    (pyright/beginProgress, ...) into a pyedit debug record. The spec
+    lets a client ignore those; as warnings they reach stderr through
+    logging's last-resort handler on every pyright session."""
+
+    @override
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.msg != "Ignoring notification for unknown method %r":
+            return True
+        logger.debug("language server: %s", record.getMessage())
+        return False
+
+
+logging.getLogger("pygls.protocol.json_rpc").addFilter(_UnknownNotificationsAtDebug())
 
 
 def _kill_quietly(process: asyncio.subprocess.Process) -> None:

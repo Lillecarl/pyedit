@@ -616,6 +616,34 @@ def test_server_pushes_are_logged_not_warned(
     assert by_message.get("language server: just-info") == logging.INFO
 
 
+def test_custom_server_notifications_are_not_warned(
+    stub_project: EditSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    # pyright sends pyright/beginProgress and pyright/reportProgress;
+    # pygls warns about each, and with no handler configured Python's
+    # last-resort handler writes them to stderr
+    stub = Stub()
+
+    def on_open(server: LanguageServer, uri: str) -> None:
+        server.protocol.notify("pyright/beginProgress", None)
+
+    stub.on_open = on_open
+    (stub_project.root / "a.py").write_text("x = 1\n")
+    stub_project.write("a.py", "x = 1\n")
+    with (
+        caplog.at_level(logging.DEBUG),
+        LspSession(stub_project, [], in_memory=stub.run) as handle,
+    ):
+        uri = (stub_project.root / "a.py").as_uri()
+        stub.answers[("references", uri, 0, 0)] = []
+        handle.references("a.py", "x", 1, 0)
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert any(
+        r.levelno == logging.DEBUG and "'pyright/beginProgress'" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 def test_server_requests_get_headless_answers(stub_project: EditSession) -> None:
     # a server may ask at any time (pyright asks workspace/
     # configuration); every answer is pinned against the stub so a
