@@ -11,23 +11,44 @@
   aid-models ? null,
 }:
 let
-  # pygls from the lillecarl fork (bookmark pyedit-pin) until upstream
-  # takes two fixes. Union hooks (Lillecarl/pygls#1): stock 2.1.1
-  # cannot structure a server's initialize result when it advertises
-  # notebook sync, so `ruff server` never connects. stderr
-  # (openlawlibrary/pygls#675): 2.1.1 hard-codes stderr=PIPE, and
-  # pyedit passes a file. Drop this override when both land.
-  pyglsFork = pkgs.python3Packages.pygls.overrideAttrs {
-    # Consumed as a library only: the fork's own suite (e2e servers
-    # included) runs in its upstream CI, while pyedit's suite verifies
-    # the integration end to end through the real `ruff server`.
-    doCheck = false;
-    doInstallCheck = false;
-    src = pkgs.fetchFromGitHub {
-      owner = "lillecarl";
-      repo = "pygls";
-      rev = "c6e34e63378fbc178adce6283a540cce2635e0a1";
-      hash = "sha256-RbNRMiESmGFWlSuM25TAwESGGeuT+esFXrYUJBGT0tA=";
+  # The interpreter, not the set, so pygls and pyedit see one lsprotocol.
+  python = pkgs.python3.override {
+    self = python;
+    packageOverrides = _: prev: {
+      # lsprotocol 2025.0.0 has no structure hook for the optional
+      # notebook filter union, so a server advertising notebook sync
+      # (`ruff server`) cannot initialize (microsoft/lsprotocol#430).
+      # Drop with a release that has microsoft/lsprotocol#466.
+      lsprotocol = prev.lsprotocol.overridePythonAttrs (old: {
+        patches = (old.patches or [ ]) ++ [
+          (pkgs.fetchpatch2 {
+            name = "lsprotocol-optional-notebook-filter-hook.patch";
+            url = "https://github.com/microsoft/lsprotocol/commit/0160ac6628f658378ec906497a8c8224b2f0e777.patch?full_index=1";
+            hash = "sha256-rsWeJykBZGblgmz+JpriAiT/taHjy4So0F9gILNq89E=";
+          })
+        ];
+        # the patch touches packages/python and tests/python; the build
+        # runs in packages/python, the only part unpack leaves writable
+        prePatch = "cd ../.. && chmod -R u+w tests";
+        postPatch = "cd packages/python";
+        # nixpkgs disables it for #430, which the patch fixes
+        disabledTests = [ ];
+      });
+      # pygls 2.x from the lillecarl fork (bookmark pyedit-pin-2):
+      # openlawlibrary/pygls#675, where stock 2.1.1 hard-codes
+      # stderr=PIPE and pyedit passes a file. Drop with a pygls
+      # release that has it.
+      pygls = prev.pygls.overridePythonAttrs {
+        # the fork's suite runs in pygls CI; pyedit's suite drives the
+        # real `ruff server` end to end
+        doCheck = false;
+        src = pkgs.fetchFromGitHub {
+          owner = "lillecarl";
+          repo = "pygls";
+          rev = "a4d35650394f2380b6d2e8891018b418aaa5becd";
+          hash = "sha256-GDy6PetGsOrmvUKB59Ed9UrMaAZ7ECrcSkxBNWcheEI=";
+        };
+      };
     };
   };
   # a real venv instead of nixpkgs' wrapper: sys.executable sees
@@ -42,9 +63,8 @@ let
   inherit ((import nixvenvSrc { inherit pkgs; }).lib) nixvenv;
   build =
     doCheck:
-    pkgs.python3Packages.callPackage ./pyedit {
+    python.pkgs.callPackage ./pyedit {
       git = pkgs.git;
-      pygls = pyglsFork;
       inherit pyjj aid-models nixvenv doCheck;
     };
 in
@@ -57,7 +77,7 @@ rec {
       pkgs.ruff
       pkgs.pyright
       pkgs.pyrefly
-      (pkgs.python3.withPackages (p: [
+      (python.withPackages (p: [
         p.pytest
         p.hypothesis
         pyedit-nocheck.passthru.library
@@ -69,7 +89,7 @@ rec {
   # PEP-660 editable install pointing at the repo's src directory
   editable = pkgs.mkShell {
     packages = [
-      (pkgs.python3.withPackages (p: [
+      (python.withPackages (p: [
         p.pytest
         (p.mkPythonEditablePackage {
           pname = "pyedit";
