@@ -1087,6 +1087,51 @@ def test_server_stderr_past_the_pipe_buffer_does_not_stall(tmp_path: Path) -> No
         assert handle.diagnostics_for("a.py") == []
 
 
+_CHATTY_EXIT_SERVER = r"""
+import json, sys
+
+def read():
+    length = 0
+    while (line := sys.stdin.buffer.readline().strip()):
+        if line.startswith(b"Content-Length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+
+def send(message):
+    body = json.dumps(message).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+while True:
+    message = read()
+    method = message.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {}}})
+    elif method == "shutdown":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": None})
+    elif method == "exit":
+        # 2 MiB after exit, as a server flushing diagnostics would: more
+        # than an unread pipe and asyncio's read-ahead hold together
+        for _ in range(2048):
+            send({"jsonrpc": "2.0", "method": "custom/flush", "params": {"x": "y" * 1000}})
+        sys.exit(0)
+"""
+
+
+def test_a_server_that_writes_after_exit_shuts_down(tmp_path: Path) -> None:
+    # pygls's stop() stops reading stdout before it waits for the server,
+    # so a server still writing blocks and never exits (pyedit#57)
+    script = tmp_path / "server" / "chatty.py"
+    script.parent.mkdir()
+    script.write_text(_CHATTY_EXIT_SERVER)
+    (tmp_path / "project").mkdir()
+    session = EditSession(respect_gitignore=False, root=tmp_path / "project")
+    started = time.monotonic()
+    with LspSession(session, [sys.executable, str(script)], timeout=10):
+        pass
+    assert time.monotonic() - started < 5
+
+
 def test_a_server_that_hangs_in_shutdown_is_killed(tmp_path: Path) -> None:
     pid_file = tmp_path / "pid"
     command = _server_script(

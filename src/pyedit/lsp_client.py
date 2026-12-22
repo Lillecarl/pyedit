@@ -54,6 +54,7 @@ _ServerMessage = (
 
 _STDERR_TAIL_LINES = 20
 _STDERR_TAIL_BYTES = 8192
+_EXIT_GRACE_SECONDS = 5.0
 
 _MESSAGE_LEVELS = {
     types.MessageType.Error: logging.ERROR,
@@ -741,6 +742,15 @@ class LspSession:
             )
         if self._in_memory is None:
             self._lsp_client.protocol.notify("exit", None)
+            # pygls's stop() stops reading stdout before it waits for the
+            # server, so a server still writing (diagnostics) blocks on a
+            # full pipe and never exits. Wait while the reader runs.
+            server = self._lsp_client._server
+            if server is not None:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(server.wait(), _EXIT_GRACE_SECONDS)
+                if server.returncode is None:
+                    _kill_quietly(server)
         else:
             # memory mode: there is no process to exit; eof ends the stub
             assert self._to_server is not None and self._to_client is not None
