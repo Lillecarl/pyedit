@@ -89,6 +89,42 @@ def test_svelte_end_tag_that_closes_nothing_is_flagged(tmp_path: Path) -> None:
     assert [p.line for p in problems(session, "sample.svelte")] == [2]
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "@container (width < 720px) { a { color: red } }",
+        "@media (400px <= width <= 700px) { a { color: red } }",
+        ':global(input:not([type="checkbox"], [type="radio"])) { color: red }',
+        "@layer a.b { a { color: red } }",
+        "a { background: url(../a.png) }",
+        "a { --empty: ; b: var(--c,) }",
+        'a { content: "{" }',
+        "a { color: red;; }",
+    ],
+    ids=[
+        "container-range",
+        "media-range",
+        "nested-selector-list",
+        "dotted-layer",
+        "relative-url",
+        "empty-custom-property",
+        "brace-in-string",
+        "empty-statement",
+    ],
+)
+@pytest.mark.parametrize(
+    "name,template",
+    [("sample.css", "{}\n"), ("sample.svelte", "<style>\n{}\n</style>\n")],
+    ids=["css", "svelte"],
+)
+def test_modern_css_parses(
+    name: str, template: str, source: str, tmp_path: Path
+) -> None:
+    session = EditSession(respect_gitignore=False, root=tmp_path)
+    session.write(name, template.replace("{}", source, 1))
+    assert problems(session, name) == []
+
+
 CPP_FUNCTIONS = """\
 namespace desk {
 Window::Window() {}

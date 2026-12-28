@@ -80,6 +80,25 @@ let
     grammarDrv = svelteGrammar;
   };
 
+  # Pinned to the lillecarl fork (bookmark pyedit-pin-1): the upstream
+  # grammar rejects valid CSS such as `@container (width < 720px)`,
+  # `@layer a.b` and `url(../a.png)`. Go back to nixpkgs' grammar with a
+  # release that parses them.
+  cssGrammar = pkgs.tree-sitter.buildGrammar {
+    language = "css";
+    version = "0.25.0-unstable-2026-12-28";
+    src = pkgs.fetchFromGitHub {
+      owner = "lillecarl";
+      repo = "tree-sitter-css";
+      rev = "d84c166c7b9b55a1bac367ae320f7938cc7ac971";
+      hash = "sha256-xt4Ke/PXrBRZCZ+noTYH26U3FSz2NSE+cZr846o+E0A=";
+    };
+  };
+  cssBinding = pkgs.python3Packages.callPackage "${pkgs.path}/pkgs/development/python-modules/tree-sitter-grammars" {
+    name = "tree-sitter-css";
+    grammarDrv = cssGrammar;
+  };
+
   # tree-sitter-typescript 0.23.2, the latest release, parses TypeScript
   # 5's `export type * from "m"` as an error
   # (tree-sitter/tree-sitter-typescript#348). The patch adds the rule
@@ -177,7 +196,6 @@ let
       "tree-sitter-rust"
       "tree-sitter-c"
       "tree-sitter-cpp"
-      "tree-sitter-css"
       "tree-sitter-bash"
       "tree-sitter-fish"
       "tree-sitter-markdown"
@@ -194,7 +212,10 @@ let
       "tree-sitter-typescript"
       "tree-sitter-tsx"
     ]
-    ++ [ (fixup svelteGrammar svelteBinding "tree_sitter_svelte") ]
+    ++ [
+      (fixup svelteGrammar svelteBinding "tree_sitter_svelte")
+      (fixup cssGrammar cssBinding "tree_sitter_css")
+    ]
     ++ lib.optionals (pyjj != null) [ pyjj ]
     # `pyedit index build` and `search` embed through it; null leaves
     # them out and they refuse loudly. `duplicates` needs only the ref.
