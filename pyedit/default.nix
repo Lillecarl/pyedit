@@ -61,14 +61,18 @@ let
   # maintained tree-sitter-grammars fork is bound with nixpkgs' own
   # generator instead. The repo ships a pre-generated parser.c, so no
   # generate step (and no tree-sitter-html at build time) is needed.
+  #
+  # Pinned to the lillecarl fork (bookmark pyedit-pin-1): the upstream
+  # grammar rejects valid Svelte 5 such as `{@attach ...}`. Go back to
+  # tree-sitter-grammars with a release that parses it.
   svelteGrammar = pkgs.tree-sitter.buildGrammar {
     language = "svelte";
-    version = "1.0.2";
+    version = "1.0.2-unstable-2026-12-28";
     src = pkgs.fetchFromGitHub {
-      owner = "tree-sitter-grammars";
+      owner = "lillecarl";
       repo = "tree-sitter-svelte";
-      rev = "v1.0.2";
-      hash = "sha256-mkw3s0pZQ6ry+fiTk2fJeKVA7Nqyv2Z2R1AFZknzpFM=";
+      rev = "f06f46f33830382765d7ee9a2049f36e193aec53";
+      hash = "sha256-FePxPXQUSO8QUoXOUrt7tTIWOdbbzwpgGpvZEVh0nl0=";
     };
   };
   svelteBinding = pkgs.python3Packages.callPackage "${pkgs.path}/pkgs/development/python-modules/tree-sitter-grammars" {

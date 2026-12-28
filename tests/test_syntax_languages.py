@@ -56,6 +56,39 @@ def test_svelte_embedded_languages(
     )
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        '<div {@attach swipe("up", onswipe)}></div>',
+        "<input bind:value={to} {@attach typeNow} />",
+        "{#each { length: 8 }, rank}{rank}{/each}",
+        "{#snippet choice<T extends number>(value: T)}{value}{/snippet}",
+        "{value.replace(/[}]/g, '')}",
+        "<p>this & that</p>",
+        "<div // why\n></div>",
+    ],
+    ids=[
+        "attach",
+        "attach-self-closing",
+        "each-without-as",
+        "generic-snippet",
+        "regex-brace",
+        "ampersand",
+        "comment-in-tag",
+    ],
+)
+def test_svelte_5_markup_parses(source: str, tmp_path: Path) -> None:
+    session = EditSession(respect_gitignore=False, root=tmp_path)
+    session.write("sample.svelte", source + "\n")
+    assert problems(session, "sample.svelte") == []
+
+
+def test_svelte_end_tag_that_closes_nothing_is_flagged(tmp_path: Path) -> None:
+    session = EditSession(respect_gitignore=False, root=tmp_path)
+    session.write("sample.svelte", "<p>hi</p>\n{/if}\n")
+    assert [p.line for p in problems(session, "sample.svelte")] == [2]
+
+
 CPP_FUNCTIONS = """\
 namespace desk {
 Window::Window() {}
