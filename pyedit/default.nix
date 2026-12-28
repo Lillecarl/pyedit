@@ -62,17 +62,17 @@ let
   # generator instead. The repo ships a pre-generated parser.c, so no
   # generate step (and no tree-sitter-html at build time) is needed.
   #
-  # Pinned to the lillecarl fork (bookmark pyedit-pin-1): the upstream
+  # Pinned to the lillecarl fork (bookmark pyedit-pin-2): the upstream
   # grammar rejects valid Svelte 5 such as `{@attach ...}`. Go back to
   # tree-sitter-grammars with a release that parses it.
   svelteGrammar = pkgs.tree-sitter.buildGrammar {
     language = "svelte";
-    version = "1.0.2-unstable-2026-12-28";
+    version = "1.0.2-unstable-2026-12-30";
     src = pkgs.fetchFromGitHub {
       owner = "lillecarl";
       repo = "tree-sitter-svelte";
-      rev = "f06f46f33830382765d7ee9a2049f36e193aec53";
-      hash = "sha256-FePxPXQUSO8QUoXOUrt7tTIWOdbbzwpgGpvZEVh0nl0=";
+      rev = "5b5e103d6144a5f56566c1d77945db9d92721534";
+      hash = "sha256-J5REs1jjfhu6qd2c8GWnPg22PIsDrUUSHGJhmc2RPeU=";
     };
   };
   svelteBinding = pkgs.python3Packages.callPackage "${pkgs.path}/pkgs/development/python-modules/tree-sitter-grammars" {
@@ -80,18 +80,18 @@ let
     grammarDrv = svelteGrammar;
   };
 
-  # Pinned to the lillecarl fork (bookmark pyedit-pin-1): the upstream
+  # Pinned to the lillecarl fork (bookmark pyedit-pin-2): the upstream
   # grammar rejects valid CSS such as `@container (width < 720px)`,
   # `@layer a.b` and `url(../a.png)`. Go back to nixpkgs' grammar with a
   # release that parses them.
   cssGrammar = pkgs.tree-sitter.buildGrammar {
     language = "css";
-    version = "0.25.0-unstable-2026-12-28";
+    version = "0.25.0-unstable-2026-12-30";
     src = pkgs.fetchFromGitHub {
       owner = "lillecarl";
       repo = "tree-sitter-css";
-      rev = "d84c166c7b9b55a1bac367ae320f7938cc7ac971";
-      hash = "sha256-xt4Ke/PXrBRZCZ+noTYH26U3FSz2NSE+cZr846o+E0A=";
+      rev = "9b205d8263d667ffce7b6c28108aae5c0823aec9";
+      hash = "sha256-Drqj6/9xDVTh9qAnFB7walFFj7x3rrS2cGGwjOib0ks=";
     };
   };
   cssBinding = pkgs.python3Packages.callPackage "${pkgs.path}/pkgs/development/python-modules/tree-sitter-grammars" {
